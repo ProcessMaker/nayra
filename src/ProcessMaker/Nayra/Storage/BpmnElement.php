@@ -6,7 +6,10 @@ use DOMAttr;
 use DOMElement;
 use ProcessMaker\Nayra\Contracts\Bpmn\CallableElementInterface;
 use ProcessMaker\Nayra\Contracts\Bpmn\EntityInterface;
+use ProcessMaker\Nayra\Contracts\Bpmn\FlowElementInterface;
+use ProcessMaker\Nayra\Contracts\Bpmn\FlowElementsContainerInterface;
 use ProcessMaker\Nayra\Contracts\Bpmn\FlowNodeInterface;
+use ProcessMaker\Nayra\Contracts\Bpmn\ProcessInterface;
 use ProcessMaker\Nayra\Contracts\Storage\BpmnElementInterface;
 use ProcessMaker\Nayra\Exceptions\ElementNotImplementedException;
 use ProcessMaker\Nayra\Exceptions\NamespaceNotImplementedException;
@@ -31,55 +34,162 @@ class BpmnElement extends DOMElement implements BpmnElementInterface
         if ($id && $this->ownerDocument->hasBpmnInstance($id)) {
             return $this->ownerDocument->getElementInstanceById($id);
         }
+
+        $mapping = $this->resolveElementMapping();
+        if ($mapping === null) {
+            return null;
+        }
+
+        list($classInterface, $mapProperties) = $mapping;
+
+        return $this->instantiateFromMapping($classInterface, $mapProperties, $owner, $id);
+    }
+
+    /**
+     * Resolve the BPMN element mapping for this node.
+     *
+     * @return array|null Null when the element should be skipped.
+     *
+     * @throws NamespaceNotImplementedException
+     * @throws ElementNotImplementedException
+     */
+    private function resolveElementMapping()
+    {
         $map = $this->ownerDocument->getBpmnElementsMapping();
         if (!array_key_exists($this->namespaceURI, $map)) {
             throw new NamespaceNotImplementedException($this->namespaceURI);
         }
-        if (!array_key_exists($this->localName, $map[$this->namespaceURI]) && $this->ownerDocument->getSkipElementsNotImplemented()) {
-            return null;
-        } elseif (!array_key_exists($this->localName, $map[$this->namespaceURI])) {
+
+        $namespaceMap = $map[$this->namespaceURI];
+        if (!array_key_exists($this->localName, $namespaceMap)) {
+            if ($this->ownerDocument->getSkipElementsNotImplemented()) {
+                return null;
+            }
             throw new ElementNotImplementedException($this->localName);
         }
-        if ($map[$this->namespaceURI][$this->localName] === BpmnDocument::SKIP_ELEMENT) {
+
+        if ($namespaceMap[$this->localName] === BpmnDocument::SKIP_ELEMENT) {
             return null;
         }
-        list($classInterface, $mapProperties) = $map[$this->namespaceURI][$this->localName];
-        if ($classInterface === BpmnDocument::IS_REFERENCE || $classInterface === BpmnDocument::IS_REFERENCE_OPTIONAL) {
-            $bpmnElement = $this->ownerDocument->getElementInstanceById(
+
+        return $namespaceMap[$this->localName];
+    }
+
+    /**
+     * Create a BPMN value/instance from a mapping entry.
+     *
+     * @param mixed $classInterface
+     * @param array $mapProperties
+     * @param object|null $owner
+     * @param string $id
+     *
+     * @return mixed
+     */
+    private function instantiateFromMapping($classInterface, array $mapProperties, $owner, $id)
+    {
+        if ($classInterface === BpmnDocument::IS_REFERENCE
+            || $classInterface === BpmnDocument::IS_REFERENCE_OPTIONAL) {
+            return $this->ownerDocument->getElementInstanceById(
                 $this->nodeValue,
                 $classInterface === BpmnDocument::IS_REFERENCE_OPTIONAL
             );
-        } elseif ($classInterface === BpmnDocument::TEXT_PROPERTY) {
-            $bpmnElement = $this->nodeValue;
+        }
+
+        if ($classInterface === BpmnDocument::TEXT_PROPERTY) {
             $owner->setProperty($this->nodeName, $this->nodeValue);
-        } elseif ($classInterface === BpmnDocument::IS_ARRAY) {
-            $bpmnElement = [];
-            foreach ($this->attributes as $attribute) {
-                $bpmnElement[$attribute->nodeName] = $attribute->nodeValue;
-            }
-        } else {
-            $bpmnElement = $this->ownerDocument->getFactory()->create($classInterface);
-            $bpmnElement->setOwnerDocument($this->ownerDocument);
-            $bpmnElement->setBpmnElement($this);
-            $id ? $this->ownerDocument->indexBpmnElement($id, $bpmnElement) : null;
-            $bpmnElement->setRepository($this->ownerDocument->getFactory());
-            if ($bpmnElement instanceof CallableElementInterface) {
-                $bpmnElement->setEngine($this->ownerDocument->getEngine());
-            }
-            if ($bpmnElement instanceof FlowNodeInterface) {
-                $process = $this->ownerDocument->getElementInstanceById($this->parentNode->getAttribute('id'));
-                $bpmnElement->setOwnerProcess($process);
-                $bpmnElement->setProcess($process);
-            }
-            $this->loadParentRef($mapProperties, $bpmnElement);
-            foreach ($this->attributes as $attribute) {
-                $this->setBpmnPropertyRef($attribute, $mapProperties, $bpmnElement);
-            }
-            $this->loadBodyContent($mapProperties, $bpmnElement);
-            $this->loadChildElements($bpmnElement, $mapProperties);
+
+            return $this->nodeValue;
+        }
+
+        return $classInterface === BpmnDocument::IS_ARRAY
+            ? $this->attributesToArray()
+            : $this->createEntityInstance($classInterface, $mapProperties, $id);
+    }
+
+    /**
+     * Build an associative array from this element's attributes.
+     *
+     * @return array
+     */
+    private function attributesToArray()
+    {
+        $bpmnElement = [];
+        foreach ($this->attributes as $attribute) {
+            $bpmnElement[$attribute->nodeName] = $attribute->nodeValue;
         }
 
         return $bpmnElement;
+    }
+
+    /**
+     * Create and hydrate a BPMN entity instance.
+     *
+     * @param string $classInterface
+     * @param array $mapProperties
+     * @param string $id
+     *
+     * @return EntityInterface
+     */
+    private function createEntityInstance($classInterface, array $mapProperties, $id)
+    {
+        $bpmnElement = $this->ownerDocument->getFactory()->create($classInterface);
+        $bpmnElement->setOwnerDocument($this->ownerDocument);
+        $bpmnElement->setBpmnElement($this);
+        if ($id) {
+            $this->ownerDocument->indexBpmnElement($id, $bpmnElement);
+        }
+        $bpmnElement->setRepository($this->ownerDocument->getFactory());
+
+        if ($bpmnElement instanceof CallableElementInterface) {
+            $bpmnElement->setEngine($this->ownerDocument->getEngine());
+        }
+
+        if ($bpmnElement instanceof FlowNodeInterface) {
+            $this->configureFlowNodeOwnership($bpmnElement);
+        }
+
+        $this->hydrateEntityProperties($bpmnElement, $mapProperties);
+
+        return $bpmnElement;
+    }
+
+    /**
+     * Attach container and process ownership for a flow node.
+     *
+     * @param FlowNodeInterface $bpmnElement
+     */
+    private function configureFlowNodeOwnership(FlowNodeInterface $bpmnElement)
+    {
+        $parentId = $this->parentNode->getAttribute('id');
+        $parentInstance = $parentId ? $this->ownerDocument->getElementInstanceById($parentId) : null;
+        $process = $this->resolveOwnerProcess($parentInstance);
+
+        if ($parentInstance instanceof FlowElementsContainerInterface
+            && !($parentInstance instanceof ProcessInterface)
+            && $bpmnElement instanceof FlowElementInterface) {
+            $bpmnElement->setContainer($parentInstance);
+        }
+
+        if ($process instanceof ProcessInterface) {
+            $bpmnElement->setOwnerProcess($process);
+            $bpmnElement->setProcess($process);
+        }
+    }
+
+    /**
+     * Load parent refs, attributes, body content and child elements.
+     *
+     * @param EntityInterface $bpmnElement
+     * @param array $mapProperties
+     */
+    private function hydrateEntityProperties(EntityInterface $bpmnElement, array $mapProperties)
+    {
+        $this->loadParentRef($mapProperties, $bpmnElement);
+        foreach ($this->attributes as $attribute) {
+            $this->setBpmnPropertyRef($attribute, $mapProperties, $bpmnElement);
+        }
+        $this->loadBodyContent($mapProperties, $bpmnElement);
+        $this->loadChildElements($bpmnElement, $mapProperties);
     }
 
     /**
@@ -194,5 +304,28 @@ class BpmnElement extends DOMElement implements BpmnElementInterface
                 $bpmnElement->setProperty($name, $this->parentNode->getBpmnElementInstance());
             }
         }
+    }
+
+    /**
+     * Walk up from a parent BPMN instance to the owning Process.
+     *
+     * @param mixed $parentInstance
+     *
+     * @return ProcessInterface|null
+     */
+    private function resolveOwnerProcess($parentInstance)
+    {
+        $current = $parentInstance;
+        while ($current) {
+            if ($current instanceof ProcessInterface) {
+                return $current;
+            }
+            if ($current instanceof FlowElementInterface && $current->getOwnerProcess()) {
+                return $current->getOwnerProcess();
+            }
+            $current = method_exists($current, 'getContainer') ? $current->getContainer() : null;
+        }
+
+        return null;
     }
 }
