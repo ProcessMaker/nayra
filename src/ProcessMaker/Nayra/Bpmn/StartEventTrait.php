@@ -155,18 +155,16 @@ trait StartEventTrait
         TokenInterface $token = null
     ) {
         $targets = [];
-        if ($instance !== null) {
-            if ($instance->getTokens()->count() > 0) {
-                $targets[] = $instance;
-            }
-        } else {
+        if ($instance !== null && $instance->getTokens()->count() > 0) {
+            $targets[] = $instance;
+        } elseif ($instance === null) {
             foreach ($this->getOwnerProcess()->getInstances() as $activeInstance) {
                 if ($activeInstance->getTokens()->count() > 0) {
                     $targets[] = $activeInstance;
                 }
             }
         }
-        if (count($targets) === 0) {
+        if (empty($targets)) {
             return $this;
         }
         foreach ($targets as $targetInstance) {

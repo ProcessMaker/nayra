@@ -91,23 +91,21 @@ class ScopeExecution
     public function getParentScope()
     {
         $container = $this->container;
-        if (!method_exists($container, 'getContainer')) {
-            return null;
-        }
-        $parentContainer = $container->getContainer();
-        if (!$parentContainer instanceof FlowElementsContainerInterface) {
-            return null;
-        }
-        if (!method_exists($parentContainer, 'getTokens')) {
-            return null;
-        }
-        $tokens = $parentContainer->getTokens($this->instance);
-        if ($tokens->count() === 0) {
-            return null;
-        }
-        $scope = $tokens->item(0)->getProperty('subprocessScope');
+        if (method_exists($container, 'getContainer')) {
+            $parentContainer = $container->getContainer();
+            if ($parentContainer instanceof FlowElementsContainerInterface
+                && method_exists($parentContainer, 'getTokens')
+            ) {
+                $tokens = $parentContainer->getTokens($this->instance);
+                if ($tokens->count() > 0) {
+                    $scope = $tokens->item(0)->getProperty('subprocessScope');
 
-        return $scope instanceof self ? $scope : null;
+                    return $scope instanceof self ? $scope : null;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

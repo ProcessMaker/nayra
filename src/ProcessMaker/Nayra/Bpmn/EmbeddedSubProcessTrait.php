@@ -44,25 +44,13 @@ trait EmbeddedSubProcessTrait
         $this->setTriggeredByEvent(false);
         $this->attachEvent(
             ActivityInterface::EVENT_ACTIVITY_ACTIVATED,
-            function ($self, TokenInterface $token) {
-                $this->onEmbeddedSubProcessActivated($token);
+            function (SubProcessInterface $activity, TokenInterface $token) {
+                if ($activity->getTriggeredByEvent()) {
+                    return;
+                }
+                $this->enterSubProcess($token);
             }
         );
-    }
-
-    /**
-     * Activation hook: event subprocesses are started by their start events, not by enterSubProcess.
-     *
-     * @param TokenInterface $token
-     *
-     * @return void
-     */
-    protected function onEmbeddedSubProcessActivated(TokenInterface $token)
-    {
-        if ($this->getTriggeredByEvent()) {
-            return;
-        }
-        $this->enterSubProcess($token);
     }
 
     /**
@@ -324,50 +312,93 @@ trait EmbeddedSubProcessTrait
      */
     private function containsNode($node)
     {
-        foreach ($this->getEvents() as $event) {
-            if ($event === $node) {
-                return true;
-            }
+        if ($this->isDirectChild($node) || $this->nestedActivityContainsNode($node)) {
+            return true;
         }
+
+        return $this->isUnderContainerChain($node);
+    }
+
+    /**
+     * @param mixed $node
+     *
+     * @return bool
+     */
+    private function isDirectChild($node)
+    {
+        return $this->collectionContains($this->getEvents(), $node)
+            || $this->collectionContains($this->getActivities(), $node)
+            || $this->collectionContains($this->getGateways(), $node);
+    }
+
+    /**
+     * @param mixed $node
+     *
+     * @return bool
+     */
+    private function nestedActivityContainsNode($node)
+    {
         foreach ($this->getActivities() as $activity) {
-            if ($activity === $node) {
-                return true;
-            }
-            if ($activity instanceof FlowElementsContainerInterface
-                && method_exists($activity, 'containsNode')
-                && $activity->containsNode($node)) {
-                return true;
-            }
-            if ($activity instanceof FlowElementsContainerInterface) {
-                foreach ($activity->getEvents() as $event) {
-                    if ($event === $node) {
-                        return true;
-                    }
-                }
-                foreach ($activity->getActivities() as $inner) {
-                    if ($inner === $node) {
-                        return true;
-                    }
-                }
-                foreach ($activity->getGateways() as $gateway) {
-                    if ($gateway === $node) {
-                        return true;
-                    }
-                }
-            }
-        }
-        foreach ($this->getGateways() as $gateway) {
-            if ($gateway === $node) {
+            if ($this->activityContainsNode($activity, $node)) {
                 return true;
             }
         }
-        if (method_exists($node, 'getContainer')) {
-            $container = $node->getContainer();
-            while ($container) {
-                if ($container === $this) {
-                    return true;
-                }
-                $container = method_exists($container, 'getContainer') ? $container->getContainer() : null;
+
+        return false;
+    }
+
+    /**
+     * @param mixed $activity
+     * @param mixed $node
+     *
+     * @return bool
+     */
+    private function activityContainsNode($activity, $node)
+    {
+        if (!$activity instanceof FlowElementsContainerInterface) {
+            return false;
+        }
+        if (method_exists($activity, 'containsNode') && $activity->containsNode($node)) {
+            return true;
+        }
+
+        return $this->collectionContains($activity->getEvents(), $node)
+            || $this->collectionContains($activity->getActivities(), $node)
+            || $this->collectionContains($activity->getGateways(), $node);
+    }
+
+    /**
+     * @param mixed $node
+     *
+     * @return bool
+     */
+    private function isUnderContainerChain($node)
+    {
+        if (!method_exists($node, 'getContainer')) {
+            return false;
+        }
+        $container = $node->getContainer();
+        while ($container) {
+            if ($container === $this) {
+                return true;
+            }
+            $container = method_exists($container, 'getContainer') ? $container->getContainer() : null;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param iterable $collection
+     * @param mixed $node
+     *
+     * @return bool
+     */
+    private function collectionContains($collection, $node)
+    {
+        foreach ($collection as $item) {
+            if ($item === $node) {
+                return true;
             }
         }
 
