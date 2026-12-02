@@ -201,59 +201,173 @@ trait FlowElementsContainerTrait
         if (!$subProcess->getId()) {
             $errors[] = 'SubProcess identifier is required';
         }
+
+        return array_merge(
+            $errors,
+            $this->validateSubProcessElementContainers($subProcess),
+            $this->validateSubProcessSequenceFlows($subProcess),
+            $this->validateSubProcessStartEvents($subProcess),
+            $this->validateSubProcessHasStartEvent($subProcess),
+            $this->validateSubProcessAcyclicContainment($subProcess)
+        );
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateSubProcessElementContainers(SubProcessInterface $subProcess)
+    {
+        $errors = [];
         foreach ($subProcess->getFlowElements() as $element) {
-            if (method_exists($element, 'getContainer') && $element->getContainer() !== $subProcess) {
-                $errors[] = sprintf(
-                    'Flow element %s does not belong to subprocess %s',
-                    $element->getId(),
-                    $subProcess->getId()
-                );
+            if ($this->elementBelongsToContainer($element, $subProcess)) {
+                continue;
             }
-        }
-        foreach ([$subProcess->getActivities(), $subProcess->getEvents(), $subProcess->getGateways()] as $nodes) {
-            foreach ($nodes as $node) {
-                foreach ($node->getOutgoingFlows() as $flow) {
-                    $target = $flow->getTarget();
-                    if ($target && method_exists($target, 'getContainer') && $target->getContainer() !== $subProcess) {
-                        $errors[] = sprintf(
-                            'Sequence flow from %s leaves subprocess %s',
-                            $node->getId(),
-                            $subProcess->getId()
-                        );
-                    }
-                }
-            }
-        }
-        foreach ($subProcess->getEvents() as $event) {
-            if ($event instanceof StartEventInterface && method_exists($event, 'getContainer')
-                && $event->getContainer() !== $subProcess) {
-                $errors[] = sprintf(
-                    'Start event %s does not belong to subprocess %s',
-                    $event->getId(),
-                    $subProcess->getId()
-                );
-            }
-        }
-        if (!$subProcess->getTriggeredByEvent()) {
-            $hasStart = false;
-            foreach ($subProcess->getEvents() as $event) {
-                if ($event instanceof StartEventInterface) {
-                    $hasStart = true;
-                    break;
-                }
-            }
-            if (!$hasStart) {
-                $errors[] = sprintf(
-                    'Embedded subprocess %s requires at least one start event',
-                    $subProcess->getId()
-                );
-            }
-        }
-        if ($this->hasCyclicContainment($subProcess, [])) {
-            $errors[] = sprintf('SubProcess %s has a cyclic parent relationship', $subProcess->getId());
+            $errors[] = sprintf(
+                'Flow element %s does not belong to subprocess %s',
+                $element->getId(),
+                $subProcess->getId()
+            );
         }
 
         return $errors;
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateSubProcessSequenceFlows(SubProcessInterface $subProcess)
+    {
+        $errors = [];
+        $nodeCollections = [
+            $subProcess->getActivities(),
+            $subProcess->getEvents(),
+            $subProcess->getGateways(),
+        ];
+        foreach ($nodeCollections as $nodes) {
+            foreach ($nodes as $node) {
+                $errors = array_merge(
+                    $errors,
+                    $this->validateNodeOutgoingFlowsStayInside($node, $subProcess)
+                );
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param FlowNodeInterface $node
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateNodeOutgoingFlowsStayInside(FlowNodeInterface $node, SubProcessInterface $subProcess)
+    {
+        $errors = [];
+        foreach ($node->getOutgoingFlows() as $flow) {
+            $target = $flow->getTarget();
+            if (!$target || $this->elementBelongsToContainer($target, $subProcess)) {
+                continue;
+            }
+            $errors[] = sprintf(
+                'Sequence flow from %s leaves subprocess %s',
+                $node->getId(),
+                $subProcess->getId()
+            );
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateSubProcessStartEvents(SubProcessInterface $subProcess)
+    {
+        $errors = [];
+        foreach ($subProcess->getEvents() as $event) {
+            if (!$event instanceof StartEventInterface) {
+                continue;
+            }
+            if ($this->elementBelongsToContainer($event, $subProcess)) {
+                continue;
+            }
+            $errors[] = sprintf(
+                'Start event %s does not belong to subprocess %s',
+                $event->getId(),
+                $subProcess->getId()
+            );
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateSubProcessHasStartEvent(SubProcessInterface $subProcess)
+    {
+        if ($subProcess->getTriggeredByEvent() || $this->subProcessHasStartEvent($subProcess)) {
+            return [];
+        }
+
+        return [
+            sprintf(
+                'Embedded subprocess %s requires at least one start event',
+                $subProcess->getId()
+            ),
+        ];
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return bool
+     */
+    private function subProcessHasStartEvent(SubProcessInterface $subProcess)
+    {
+        foreach ($subProcess->getEvents() as $event) {
+            if ($event instanceof StartEventInterface) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param SubProcessInterface $subProcess
+     *
+     * @return string[]
+     */
+    private function validateSubProcessAcyclicContainment(SubProcessInterface $subProcess)
+    {
+        if (!$this->hasCyclicContainment($subProcess, [])) {
+            return [];
+        }
+
+        return [
+            sprintf('SubProcess %s has a cyclic parent relationship', $subProcess->getId()),
+        ];
+    }
+
+    /**
+     * @param object $element
+     * @param FlowElementsContainerInterface $container
+     *
+     * @return bool
+     */
+    private function elementBelongsToContainer($element, FlowElementsContainerInterface $container)
+    {
+        return !method_exists($element, 'getContainer') || $element->getContainer() === $container;
     }
 
     /**
