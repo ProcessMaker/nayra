@@ -862,7 +862,7 @@ class BpmnDocument extends DOMDocument implements BpmnDocumentInterface
      *
      * @return \ProcessMaker\Nayra\Contracts\Bpmn\SubProcessInterface
      */
-    public function getSubProcess($id)
+    public function getSubProcess($id): SubProcessInterface
     {
         return $this->getElementInstanceById($id);
     }
