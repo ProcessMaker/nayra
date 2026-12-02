@@ -101,11 +101,9 @@ class BpmnElement extends DOMElement implements BpmnElementInterface
             return $this->nodeValue;
         }
 
-        if ($classInterface === BpmnDocument::IS_ARRAY) {
-            return $this->attributesToArray();
-        }
-
-        return $this->createEntityInstance($classInterface, $mapProperties, $id);
+        return $classInterface === BpmnDocument::IS_ARRAY
+            ? $this->attributesToArray()
+            : $this->createEntityInstance($classInterface, $mapProperties, $id);
     }
 
     /**
